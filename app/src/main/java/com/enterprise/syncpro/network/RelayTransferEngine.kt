@@ -40,6 +40,7 @@ import javax.net.ssl.SSLSocket
 import java.io.IOException
 import java.net.ServerSocket
 import java.net.Socket
+import java.net.SocketTimeoutException
 import java.util.Calendar
 import java.util.concurrent.PriorityBlockingQueue
 
@@ -799,11 +800,13 @@ class RelayTransferEngine private constructor(private val context: Context) {
                     continue
                 }
 
-                val token = vault.pairingToken.value
+                val token = vault.activeSenderToken()
                 if (token == null) {
-                    _telemetry.value = _telemetry.value.copy(
-                        statusBanner = "No Secondary Hub Paired - Scan Hub QR Code in Network Tab"
-                    )
+                    if (vault.deviceRole.value == com.enterprise.syncpro.data.DeviceRole.PRIMARY_SENDER) {
+                        _telemetry.value = _telemetry.value.copy(
+                            statusBanner = "No Secondary Hub Paired - Scan Hub QR Code in Network Tab"
+                        )
+                    }
                     delay(3_000)
                     continue
                 }
@@ -879,6 +882,7 @@ class RelayTransferEngine private constructor(private val context: Context) {
         }
 
         var lastErrorMsg = "Connection failed"
+        var authenticatedEndpoint: String? = null
         for ((host, port) in candidateHosts) {
             val handedOverEpochBefore = networkMonitor.networkHandoverEpoch.value
             _telemetry.value = _telemetry.value.copy(
@@ -886,6 +890,7 @@ class RelayTransferEngine private constructor(private val context: Context) {
             )
             val result = runCatching {
                 PairedTransport.connect(token, host, port, 6_000).use { socket ->
+                    authenticatedEndpoint = "$host:$port"
                     socket.soTimeout = 30_000
                     socket.sendBufferSize = CryptoEngine.CHUNK_SIZE_64KB
 
@@ -918,7 +923,8 @@ class RelayTransferEngine private constructor(private val context: Context) {
                         task.priorityWeight.toString()
                     ).joinToString("|")
                     writer.println(handshakePayload)
-                    val hubResponse = reader.readLine() ?: return@use false
+                    _telemetry.value = _telemetry.value.copy(statusBanner = "Connected to $host:$port • waiting for Hub")
+                    val hubResponse = awaitPreflightResponse(reader, token, host, port) ?: throw IOException("Hub closed the connection")
 
                     when {
                         hubResponse.startsWith("REJECT_SAFETY_LIMIT") -> {
@@ -1009,17 +1015,36 @@ class RelayTransferEngine private constructor(private val context: Context) {
                 }
             }.onFailure { err ->
                 lastErrorMsg = err.localizedMessage ?: err.javaClass.simpleName
-                logEvent("WARN", "RelayTransfer", "Failed to connect to Hub at $host:$port: $lastErrorMsg")
+                logEvent("WARN", "RelayTransfer", "Relay to $host:$port: $lastErrorMsg")
             }.getOrDefault(false)
 
             if (result) return@withContext RelayOutcome.COMPLETE
         }
 
         _telemetry.value = _telemetry.value.copy(
-            activeEndpointRoute = "Unreachable",
-            statusBanner = "Cannot reach Hub at ${candidateHosts.map { "${it.first}:${it.second}" }.joinToString()} ($lastErrorMsg). Retrying..."
+            activeEndpointRoute = if (authenticatedEndpoint == null) "Unreachable" else _telemetry.value.activeEndpointRoute,
+            statusBanner = authenticatedEndpoint?.let { "Hub at $it did not complete the transfer ($lastErrorMsg). Retrying..." }
+                ?: "Cannot reach Hub at ${candidateHosts.map { "${it.first}:${it.second}" }.joinToString()} ($lastErrorMsg). Retrying..."
         )
         RelayOutcome.RETRY
+    }
+
+    private fun awaitPreflightResponse(reader: BufferedReader, token: PairingToken, host: String, port: Int): String? {
+        while (true) {
+            try {
+                return reader.readLine()
+            } catch (timeout: SocketTimeoutException) {
+                // The hub holds this connection (and its priority ticket) while another sender transfers.
+                val state = PairedTransport.connect(token, host, port, 4_000).use { probe ->
+                    PrintWriter(probe.outputStream, true).println("QUERY_HUB_PEERS")
+                    val reply = probe.inputStream.bufferedReader().readLine() ?: throw timeout
+                    if (!reply.startsWith("PEERS_RESULT|")) throw timeout
+                    reply.substringAfterLast('|')
+                }
+                if (!state.startsWith("Syncing (with ")) throw timeout
+                _telemetry.value = _telemetry.value.copy(statusBanner = "Waiting for $host:$port • $state")
+            }
+        }
     }
 
     /**

@@ -41,6 +41,9 @@ data class PairingToken(
 
     val configuredHosts: List<String>
         get() = listOf(localIp, tailscaleOrWanHost).filter { it.isNotBlank() && it != "0.0.0.0" }.distinct()
+
+    fun roleOnDevice(deviceId: String?): DeviceRole =
+        if (hubDeviceId == deviceId) DeviceRole.SECONDARY_HUB else DeviceRole.PRIMARY_SENDER
 }
 
 @Serializable
@@ -98,6 +101,7 @@ class VaultManager private constructor(context: Context) {
 
     private val _pairingToken = MutableStateFlow<PairingToken?>(null)
     val pairingToken: StateFlow<PairingToken?> = _pairingToken.asStateFlow()
+    private val pairingLock = Any()
 
     private val _enabledBuckets = MutableStateFlow<Set<String>>(
         setOf("Camera", "Screenshots", "WhatsApp Images", "WhatsApp Video", "Download")
@@ -157,9 +161,12 @@ class VaultManager private constructor(context: Context) {
     }
 
     private suspend fun loadInitialVaultState() = withContext(Dispatchers.IO) {
-        val roleStr = encryptedPrefs.getString(KEY_ROLE, DeviceRole.PRIMARY_SENDER.name)
-        _deviceRole.value = runCatching { DeviceRole.valueOf(roleStr!!) }
-            .getOrDefault(DeviceRole.PRIMARY_SENDER)
+        synchronized(pairingLock) {
+            val roleStr = encryptedPrefs.getString(KEY_ROLE, DeviceRole.PRIMARY_SENDER.name)
+            val role = runCatching { DeviceRole.valueOf(roleStr!!) }.getOrDefault(DeviceRole.PRIMARY_SENDER)
+            _pairingToken.value = readPairingToken(role)
+            _deviceRole.value = role
+        }
 
         _isDarkMode.value = run {
             val systemNight = (appContext.resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK) == android.content.res.Configuration.UI_MODE_NIGHT_YES
@@ -168,13 +175,6 @@ class VaultManager private constructor(context: Context) {
 
         val hasCompletedOnboarding = encryptedPrefs.getBoolean(KEY_ONBOARDING_DONE, false)
         _showFirstLaunchOnboarding.value = !hasCompletedOnboarding
-
-        val tokenJson = encryptedPrefs.getString(KEY_PAIRING_TOKEN, null)
-        if (!tokenJson.isNullOrBlank()) {
-            _pairingToken.value = runCatching {
-                json.decodeFromString<PairingToken>(tokenJson)
-            }.getOrNull()
-        }
 
         val savedBuckets = encryptedPrefs.getStringSet(KEY_ENABLED_BUCKETS, null)
         if (savedBuckets != null) {
@@ -234,8 +234,11 @@ class VaultManager private constructor(context: Context) {
     }
 
     suspend fun setDeviceRole(role: DeviceRole) = withContext(Dispatchers.IO) {
-        encryptedPrefs.edit().putString(KEY_ROLE, role.name).commit()
-        _deviceRole.value = role
+        synchronized(pairingLock) {
+            encryptedPrefs.edit().putString(KEY_ROLE, role.name).commit()
+            _pairingToken.value = readPairingToken(role)
+            _deviceRole.value = role
+        }
     }
 
     suspend fun setDarkMode(enabled: Boolean) = withContext(Dispatchers.IO) {
@@ -327,10 +330,30 @@ class VaultManager private constructor(context: Context) {
             ?: CryptoEngine.sha256String("SYNCPRO_VAULT_SALT:000000")
     }
 
-    suspend fun savePairingToken(token: PairingToken) = withContext(Dispatchers.IO) {
-        val raw = json.encodeToString(token)
-        encryptedPrefs.edit().putString(KEY_PAIRING_TOKEN, raw).commit()
-        _pairingToken.value = token
+    private fun pairingKey(role: DeviceRole) =
+        if (role == DeviceRole.SECONDARY_HUB) KEY_LOCAL_HUB_TOKEN else KEY_PAIRED_HUB_TOKEN
+
+    private fun tokenRole(token: PairingToken): DeviceRole =
+        token.roleOnDevice(encryptedPrefs.getString(KEY_DEVICE_ID, null))
+
+    private fun readPairingToken(role: DeviceRole): PairingToken? {
+        // Older releases stored the local QR and the paired remote hub in a single slot.
+        val raw = encryptedPrefs.getString(pairingKey(role), null)
+            ?: encryptedPrefs.getString(KEY_PAIRING_TOKEN, null)
+            ?: return null
+        return decodePairingTokenFromJson(raw)?.takeIf { tokenRole(it) == role }
+    }
+
+    fun activeSenderToken(): PairingToken? = synchronized(pairingLock) {
+        if (_deviceRole.value == DeviceRole.PRIMARY_SENDER) _pairingToken.value else null
+    }
+
+    suspend fun savePairingToken(role: DeviceRole, token: PairingToken) = withContext(Dispatchers.IO) {
+        synchronized(pairingLock) {
+            require(tokenRole(token) == role) { "The pairing token belongs to the wrong device role" }
+            encryptedPrefs.edit().putString(pairingKey(role), json.encodeToString(token)).commit()
+            if (_deviceRole.value == role) _pairingToken.value = token
+        }
     }
 
     fun encodePairingTokenToJson(token: PairingToken): String = json.encodeToString(token)
@@ -444,10 +467,11 @@ class VaultManager private constructor(context: Context) {
     }
 
     suspend fun exportConfigurationJson(): String = withContext(Dispatchers.IO) {
+        val (role, token) = synchronized(pairingLock) { _deviceRole.value to _pairingToken.value }
         val config = ExportedConfiguration(
-            role = _deviceRole.value.name,
+            role = role.name,
             isDarkMode = _isDarkMode.value,
-            pairedToken = _pairingToken.value,
+            pairedToken = token,
             enabledBuckets = _enabledBuckets.value,
             trustedSsids = _trustedSsids.value,
             restrictToTrustedWifi = _restrictToTrustedWifi.value,
@@ -468,9 +492,11 @@ class VaultManager private constructor(context: Context) {
     suspend fun importConfigurationJson(rawJson: String): Boolean = withContext(Dispatchers.IO) {
         runCatching {
             val config = json.decodeFromString<ExportedConfiguration>(rawJson)
-            setDeviceRole(DeviceRole.valueOf(config.role))
+            val role = DeviceRole.valueOf(config.role)
+            config.pairedToken?.let { require(tokenRole(it) == role) }
+            setDeviceRole(role)
             setDarkMode(config.isDarkMode)
-            config.pairedToken?.let { savePairingToken(it) }
+            config.pairedToken?.let { savePairingToken(role, it) }
             val safeKbps = if (config.daytimeLimitKbps <= 0) 0 else config.daytimeLimitKbps.coerceAtLeast(256)
             encryptedPrefs.edit()
                 .putStringSet(KEY_ENABLED_BUCKETS, config.enabledBuckets)
@@ -499,6 +525,8 @@ class VaultManager private constructor(context: Context) {
         private const val KEY_DARK_MODE = "dark_mode"
         private const val KEY_ONBOARDING_DONE = "onboarding_done"
         private const val KEY_PAIRING_TOKEN = "pairing_token"
+        private const val KEY_PAIRED_HUB_TOKEN = "paired_hub_token"
+        private const val KEY_LOCAL_HUB_TOKEN = "local_hub_token"
         private const val KEY_ENABLED_BUCKETS = "enabled_buckets"
         private const val KEY_TRUSTED_SSIDS = "trusted_ssids"
         private const val KEY_RESTRICT_WIFI = "restrict_wifi"

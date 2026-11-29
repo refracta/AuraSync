@@ -224,7 +224,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 hubCertificate = PairedTransport.certificateForQr()
             )
             if (vault.deviceRole.value == DeviceRole.SECONDARY_HUB) {
-                vault.savePairingToken(token)
+                vault.savePairingToken(DeviceRole.SECONDARY_HUB, token)
             }
             val jsonPayload = vault.encodePairingTokenToJson(token)
             _hubQrBitmap.value = MediaAndQrEngine.generateQrCodeBitmap(jsonPayload)
@@ -344,7 +344,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch(Dispatchers.IO) {
             val token = vault.decodePairingTokenFromJson(rawJson)
             if (token != null && PairedTransport.validToken(token)) {
-                vault.savePairingToken(token)
+                if (token.hubDeviceId == vault.getOrCreateDeviceId()) {
+                    postToast("Scan the QR code on your other device")
+                    return@launch
+                }
+                vault.savePairingToken(DeviceRole.PRIMARY_SENDER, token)
                 networkMonitor.startMdnsDiscovery(token)
                 refreshConnectedDevices()
                 relayEngine.logEvent(
@@ -370,7 +374,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             val updated = if (port == null) token.copy(localIp = "", tailscaleOrWanHost = address)
                 else token.copy(localIp = address, port = port)
-            vault.savePairingToken(updated)
+            vault.savePairingToken(DeviceRole.PRIMARY_SENDER, updated)
             networkMonitor.startMdnsDiscovery(updated)
             refreshConnectedDevices()
         }
