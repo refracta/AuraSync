@@ -115,7 +115,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _myDeviceId = MutableStateFlow("")
     val myDeviceId: StateFlow<String> = _myDeviceId.asStateFlow()
-    val myFriendlyName: String = vault.getDeviceFriendlyName()
 
     fun postToast(msg: String) {
         viewModelScope.launch {
@@ -208,7 +207,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val secretHex = vault.getOrCreateHubSecretHex()
             val pinHash = vault.getPinHashOrDefault()
             val lanIp = networkMonitor.localLanIp.value
+            val savedHub = vault.pairingToken.value?.takeIf { it.hubDeviceId == hubId }
+            val savedRemoteHost = savedHub?.run { tailscaleOrWanHost.takeIf { it.isNotBlank() && it != localIp } }
             val wanHost = customWanOrTailscaleHost?.takeIf { it.isNotBlank() }
+                ?: savedRemoteHost
                 ?: networkMonitor.tailscaleIp.value
                 ?: lanIp
 

@@ -1676,27 +1676,9 @@ private fun DashboardScreen(
             ) {
                 Column(modifier = Modifier.padding(16.dp)) {
                     val myDeviceId by viewModel.myDeviceId.collectAsState()
-                    val myFriendlyName = viewModel.myFriendlyName
-                    val displayDevices = remember(connectedDevices, role, myDeviceId, myFriendlyName) {
-                        val filtered = if (role == DeviceRole.PRIMARY_SENDER) {
-                            connectedDevices.filterNot { dev ->
-                                (myDeviceId.isNotEmpty() && dev.deviceId == myDeviceId) ||
-                                dev.deviceName.equals(myFriendlyName, ignoreCase = true) ||
-                                dev.deviceName.equals(android.os.Build.MODEL, ignoreCase = true) ||
-                                (dev.role == "PRIMARY_SENDER" && (dev.deviceName.contains(android.os.Build.MODEL, ignoreCase = true) || dev.deviceId.contains(android.os.Build.MODEL, ignoreCase = true)))
-                            }
-                        } else {
-                            connectedDevices
-                        }
-                        filtered.groupBy { dev ->
-                            if (dev.ipAddress.isNotBlank() && dev.ipAddress != "Wi-Fi LAN" && dev.ipAddress != "0.0.0.0") {
-                                dev.ipAddress
-                            } else {
-                                dev.deviceId
-                            }
-                        }.values.map { list ->
-                            list.firstOrNull { it.syncStatus.startsWith("Receiving", ignoreCase = true) || it.syncStatus.startsWith("Sending", ignoreCase = true) }
-                                ?: list.maxByOrNull { it.lastSeen } ?: list.first()
+                    val displayDevices = remember(connectedDevices, role, myDeviceId) {
+                        connectedDevices.filterNot {
+                            role == DeviceRole.PRIMARY_SENDER && it.deviceId == myDeviceId
                         }
                     }
 

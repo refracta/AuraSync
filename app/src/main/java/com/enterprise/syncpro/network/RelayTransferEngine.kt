@@ -390,13 +390,9 @@ class RelayTransferEngine private constructor(private val context: Context) {
                     val clientConfigTs = parts.getOrNull(7)?.toLongOrNull() ?: 0L
                     val clientIp = client.inetAddress?.hostAddress ?: "Wi-Fi LAN"
 
-                    // Clean up any stale duplicate devices with the same IP or name
-                    dao.deleteDuplicates(clientDeviceId, clientIp, clientDeviceName)
-
-                    val existing = dao.getConnectedDevice(clientDeviceId) ?: dao.getConnectedDeviceByIp(clientIp)
-                    val canonicalId = existing?.deviceId ?: clientDeviceId
-                    val hubConfigTs = hubDeviceConfigTimestamps[canonicalId]
-                        ?: (if (clientIp.isNotBlank()) hubDeviceConfigTimestamps[clientIp] else null)
+                    // Multiple paired devices can connect through the same NAT address.
+                    val existing = dao.getConnectedDevice(clientDeviceId)
+                    val hubConfigTs = hubDeviceConfigTimestamps[clientDeviceId]
                         ?: existing?.configUpdatedAt
                         ?: 0L
 
@@ -410,8 +406,7 @@ class RelayTransferEngine private constructor(private val context: Context) {
                         scheduleMinute = clientScheduleMinute
                         bandwidth = clientBandwidth
                         effectiveTs = clientConfigTs
-                        hubDeviceConfigTimestamps[canonicalId] = clientConfigTs
-                        if (clientIp.isNotBlank()) hubDeviceConfigTimestamps[clientIp] = clientConfigTs
+                        hubDeviceConfigTimestamps[clientDeviceId] = clientConfigTs
                     } else {
                         scheduleHour = existing?.scheduleHour ?: clientScheduleHour
                         scheduleMinute = existing?.scheduleMinute ?: clientScheduleMinute
@@ -422,7 +417,7 @@ class RelayTransferEngine private constructor(private val context: Context) {
 
                     dao.upsertConnectedDevice(
                         com.enterprise.syncpro.data.ConnectedDeviceEntity(
-                            deviceId = canonicalId,
+                            deviceId = clientDeviceId,
                             deviceName = clientDeviceName,
                             ipAddress = clientIp,
                             role = "PRIMARY_SENDER",
@@ -495,12 +490,7 @@ class RelayTransferEngine private constructor(private val context: Context) {
                 return@withContext
             }
 
-            // Clean up any duplicate records for this device
-            dao.deleteDuplicates(sourceDeviceId, clientIp, sourceDeviceFriendlyName)
-
-            val existingDev = dao.getConnectedDevice(sourceDeviceId) ?: dao.getConnectedDeviceByIp(clientIp)
-            val canonicalDeviceId = existingDev?.deviceId ?: sourceDeviceId
-            val canonicalDeviceName = existingDev?.deviceName ?: sourceDeviceFriendlyName
+            val existingDev = dao.getConnectedDevice(sourceDeviceId)
             val devScheduleHour = existingDev?.scheduleHour ?: 2
             val devScheduleMinute = existingDev?.scheduleMinute ?: 0
             val devBandwidth = existingDev?.bandwidthLimitKbps ?: 0
@@ -508,8 +498,8 @@ class RelayTransferEngine private constructor(private val context: Context) {
             // Change state WITHIN THAT BOX to "Receiving $originalName"
             dao.upsertConnectedDevice(
                 com.enterprise.syncpro.data.ConnectedDeviceEntity(
-                    deviceId = canonicalDeviceId,
-                    deviceName = canonicalDeviceName,
+                    deviceId = sourceDeviceId,
+                    deviceName = sourceDeviceFriendlyName,
                     ipAddress = clientIp,
                     role = "PRIMARY_SENDER",
                     scheduledSync = existingDev?.scheduledSync ?: format12HourTime(devScheduleHour, devScheduleMinute),
@@ -544,7 +534,7 @@ class RelayTransferEngine private constructor(private val context: Context) {
                                 savedUri = localEntity.filePath,
                                 finalFileName = localEntity.fileName,
                                 fileSize = localEntity.fileSize,
-                                sourceDevice = canonicalDeviceName,
+                                sourceDevice = sourceDeviceFriendlyName,
                                 receivedAt = System.currentTimeMillis()
                             )
                         )
@@ -569,7 +559,7 @@ class RelayTransferEngine private constructor(private val context: Context) {
                                 savedUri = existingMatch.contentUri,
                                 finalFileName = existingMatch.fileName,
                                 fileSize = existingMatch.fileSize,
-                                sourceDevice = canonicalDeviceName,
+                                sourceDevice = sourceDeviceFriendlyName,
                                 receivedAt = System.currentTimeMillis()
                             )
                         )
@@ -596,7 +586,7 @@ class RelayTransferEngine private constructor(private val context: Context) {
             }
 
             if (alreadyExistsOnHub) {
-                dao.updateDeviceStatus(canonicalDeviceId, "Connected (Wi-Fi)")
+                dao.updateDeviceStatus(sourceDeviceId, "Connected (Wi-Fi)")
                 writer.println("SKIP_DUPLICATE")
                 _telemetry.value = _telemetry.value.copy(
                     skippedDuplicateFiles = _telemetry.value.skippedDuplicateFiles + 1,
@@ -606,10 +596,10 @@ class RelayTransferEngine private constructor(private val context: Context) {
             }
 
             // Priority Queue & FIFO Gate: Acquire transfer permit before streaming
-            val transferJobId = hubTransferGate.acquire(canonicalDeviceId, canonicalDeviceName, clientPriority)
+            val transferJobId = hubTransferGate.acquire(sourceDeviceId, sourceDeviceFriendlyName, clientPriority)
             try {
                 _telemetry.value = _telemetry.value.copy(
-                    sourceDeviceName = canonicalDeviceName,
+                    sourceDeviceName = sourceDeviceFriendlyName,
                     isHubBusyWithSync = true
                 )
                 writer.println("PROCEED_STREAM")
@@ -641,8 +631,8 @@ class RelayTransferEngine private constructor(private val context: Context) {
                                 activeFileName = originalName,
                                 activeFileProgress = (totalReceived.toFloat() / fileSize.coerceAtLeast(1L)).coerceIn(0f, 1f),
                                 currentSpeedMbps = mbps,
-                                sourceDeviceName = canonicalDeviceName,
-                                statusBanner = "Receiving $originalName from $canonicalDeviceName"
+                                sourceDeviceName = sourceDeviceFriendlyName,
+                                statusBanner = "Receiving $originalName from $sourceDeviceFriendlyName"
                             )
                         }
                         fos.fd.sync()
@@ -670,12 +660,12 @@ class RelayTransferEngine private constructor(private val context: Context) {
                                     savedUri = savedUri,
                                     finalFileName = collisionSafeName,
                                     fileSize = fileSize,
-                                    sourceDevice = canonicalDeviceName,
+                                    sourceDevice = sourceDeviceFriendlyName,
                                     receivedAt = commitTs
                                 )
                             )
                         }
-                        dao.recordDeviceTrafficAndSync(canonicalDeviceId, fileSize, "Connected", commitTs)
+                        dao.recordDeviceTrafficAndSync(sourceDeviceId, fileSize, "Connected", commitTs)
                         writer.println("ACK_COMMITTED")
                         _telemetry.value = _telemetry.value.copy(
                             activeFileProgress = 1f,
@@ -697,7 +687,7 @@ class RelayTransferEngine private constructor(private val context: Context) {
                     sourceDeviceName = activeDevice,
                     isHubBusyWithSync = stillBusy
                 )
-                dao.updateDeviceStatus(canonicalDeviceId, "Connected (Wi-Fi)")
+                dao.updateDeviceStatus(sourceDeviceId, "Connected (Wi-Fi)")
             }
         }
     }

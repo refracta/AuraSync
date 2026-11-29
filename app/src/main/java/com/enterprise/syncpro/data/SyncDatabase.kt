@@ -146,24 +146,6 @@ interface SyncDao {
     @Query("SELECT * FROM connected_devices WHERE deviceId = :deviceId LIMIT 1")
     suspend fun getConnectedDevice(deviceId: String): ConnectedDeviceEntity?
 
-    @Query("SELECT * FROM connected_devices WHERE ip_address = :ip LIMIT 1")
-    suspend fun getConnectedDeviceByIp(ip: String): ConnectedDeviceEntity?
-
-    @Query("DELETE FROM connected_devices WHERE deviceId != :canonicalId AND ip_address = :ip AND ip_address != '' AND ip_address != 'Wi-Fi LAN' AND ip_address != '0.0.0.0'")
-    suspend fun deleteDuplicatesByIp(canonicalId: String, ip: String)
-
-    @Query("DELETE FROM connected_devices WHERE deviceId != :canonicalId AND device_name = :name AND device_name != '' AND device_name != 'Primary Sender'")
-    suspend fun deleteDuplicatesByName(canonicalId: String, name: String)
-
-    suspend fun deleteDuplicates(canonicalId: String, ip: String, name: String) {
-        if (ip.isNotBlank() && ip != "Wi-Fi LAN" && ip != "0.0.0.0") {
-            deleteDuplicatesByIp(canonicalId, ip)
-        }
-        if (name.isNotBlank() && name != "Primary Sender") {
-            deleteDuplicatesByName(canonicalId, name)
-        }
-    }
-
     @Query("UPDATE connected_devices SET sync_status = :status, last_seen = :now WHERE deviceId = :deviceId")
     suspend fun updateDeviceStatus(deviceId: String, status: String, now: Long = System.currentTimeMillis())
 
