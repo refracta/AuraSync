@@ -22,7 +22,7 @@ import javax.net.ssl.TrustManagerFactory
 
 /** The QR supplies the hub's trust anchor and a secret shared only by paired senders. */
 internal object PairedTransport {
-    private const val ALIAS = "aurasync.hub.tls.v1"
+    private const val ALIAS = "aurasync.hub.tls.ec.v2"
     private val secretFormat = Regex("[0-9a-fA-F]{64}")
     private val hubStore: KeyStore by lazy {
         KeyStore.getInstance("AndroidKeyStore").apply {
@@ -31,7 +31,9 @@ internal object PairedTransport {
                 val expiry = Calendar.getInstance().apply { add(Calendar.YEAR, 20) }
                 val spec = KeyGenParameterSpec.Builder(ALIAS, KeyProperties.PURPOSE_SIGN or KeyProperties.PURPOSE_VERIFY)
                     .setAlgorithmParameterSpec(ECGenParameterSpec("secp256r1"))
-                    .setDigests(KeyProperties.DIGEST_SHA256, KeyProperties.DIGEST_SHA384, KeyProperties.DIGEST_SHA512)
+                    // Android 10 Conscrypt passes the already-hashed TLS transcript to the signer.
+                    .setDigests(KeyProperties.DIGEST_NONE, KeyProperties.DIGEST_SHA256,
+                        KeyProperties.DIGEST_SHA384, KeyProperties.DIGEST_SHA512)
                     .setCertificateNotAfter(expiry.time)
                     .build()
                 KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, "AndroidKeyStore").apply {
