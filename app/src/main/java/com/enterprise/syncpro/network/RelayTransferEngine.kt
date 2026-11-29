@@ -19,7 +19,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -924,7 +926,7 @@ class RelayTransferEngine private constructor(private val context: Context) {
                     ).joinToString("|")
                     writer.println(handshakePayload)
                     _telemetry.value = _telemetry.value.copy(statusBanner = "Connected to $host:$port • waiting for Hub")
-                    val hubResponse = awaitPreflightResponse(reader, token, host, port) ?: throw IOException("Hub closed the connection")
+                    val hubResponse = awaitHubResponse(reader, token, host, port) ?: throw IOException("Hub closed the connection")
 
                     when {
                         hubResponse.startsWith("REJECT_SAFETY_LIMIT") -> {
@@ -997,7 +999,8 @@ class RelayTransferEngine private constructor(private val context: Context) {
                                 encryptedOut.flush()
                             }
 
-                            val commitAck = reader.readLine()
+                            _telemetry.value = _telemetry.value.copy(statusBanner = "Waiting for $host:$port to verify the file")
+                            val commitAck = awaitHubResponse(reader, token, host, port)
                             if (commitAck == "ACK_COMMITTED") {
                                 dao.markLocalFileSynced(sha256)
                                 dao.markDeviceSynced(token.hubDeviceId, "Connected", System.currentTimeMillis())
@@ -1029,20 +1032,31 @@ class RelayTransferEngine private constructor(private val context: Context) {
         RelayOutcome.RETRY
     }
 
-    private fun awaitPreflightResponse(reader: BufferedReader, token: PairingToken, host: String, port: Int): String? {
+    private suspend fun awaitHubResponse(reader: BufferedReader, token: PairingToken, host: String, port: Int): String? {
+        var missedBusyConfirmation = false
         while (true) {
+            currentCoroutineContext().ensureActive()
             try {
                 return reader.readLine()
             } catch (timeout: SocketTimeoutException) {
-                // The hub holds this connection (and its priority ticket) while another sender transfers.
-                val state = PairedTransport.connect(token, host, port, 4_000).use { probe ->
-                    PrintWriter(probe.outputStream, true).println("QUERY_HUB_PEERS")
-                    val reply = probe.inputStream.bufferedReader().readLine() ?: throw timeout
-                    if (!reply.startsWith("PEERS_RESULT|")) throw timeout
-                    reply.substringAfterLast('|')
+                // Queueing and writing verified media can both take longer than the socket read timeout.
+                val state = try {
+                    PairedTransport.connect(token, host, port, 4_000).use { probe ->
+                        PrintWriter(probe.outputStream, true).println("QUERY_HUB_PEERS")
+                        val reply = probe.inputStream.bufferedReader().readLine()
+                        if (reply?.startsWith("PEERS_RESULT|") == true) reply.substringAfterLast('|') else null
+                    }
+                } catch (_: SocketTimeoutException) {
+                    null
                 }
-                if (!state.startsWith("Syncing (with ")) throw timeout
-                _telemetry.value = _telemetry.value.copy(statusBanner = "Waiting for $host:$port • $state")
+                val busy = state?.startsWith("Syncing (with ") == true
+                if (busy) {
+                    _telemetry.value = _telemetry.value.copy(statusBanner = "Waiting for $host:$port • $state")
+                } else if (missedBusyConfirmation) {
+                    throw timeout
+                }
+                // A brief probe failure or an ACK racing the probe should not discard the original connection.
+                missedBusyConfirmation = !busy
             }
         }
     }
