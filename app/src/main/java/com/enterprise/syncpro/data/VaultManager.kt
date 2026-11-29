@@ -154,10 +154,11 @@ class VaultManager private constructor(context: Context) {
     private val _isPinConfigured = MutableStateFlow(false)
     val isPinConfigured: StateFlow<Boolean> = _isPinConfigured.asStateFlow()
 
-    init {
-        ioScope.launch {
-            loadInitialVaultState()
-        }
+    private val initialLoad = ioScope.launch { loadInitialVaultState() }
+
+    suspend fun loadedDeviceRole(): DeviceRole {
+        initialLoad.join()
+        return deviceRole.value
     }
 
     private suspend fun loadInitialVaultState() = withContext(Dispatchers.IO) {

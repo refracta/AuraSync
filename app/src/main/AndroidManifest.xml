@@ -56,6 +56,28 @@
             </intent-filter>
         </activity>
 
+        <activity
+            android:name=".service.PhotosSpaceLauncher"
+            android:showWhenLocked="true"
+            android:turnScreenOn="true"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:taskAffinity="${applicationId}.photoscleanup"
+            android:theme="@android:style/Theme.Material.NoActionBar" />
+
+        <service
+            android:name=".service.PhotosSpaceService"
+            android:exported="true"
+            android:label="@string/photos_space_label"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/photos_space_service" />
+        </service>
+
         <!-- 24/7 Unstoppable Foreground Relay Service -->
         <service
             android:name=".service.HubForegroundService"

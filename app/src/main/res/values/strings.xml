@@ -1,4 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">AuraSync</string>
+    <string name="photos_space_label">AuraSync · Google Photos space cleanup</string>
+    <string name="photos_space_description">On the hub, open Google Photos hourly and confirm Free up space for media that Photos reports as backed up.</string>
 </resources>

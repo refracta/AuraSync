@@ -138,6 +138,7 @@ Many users own a secondary device capable of **Unlimited Google Photos Backup** 
 3. Tap **Exempt Doze** on the Dashboard safety card to allow AuraSync to run 24/7 without battery restrictions.
 4. Go to the **Network** tab, create a **6-Digit Cryptographic PIN**, and unlock the Vault. A high-contrast **QR Code** will be generated automatically with your Hub's LAN IP (and Tailscale IP if active).
 5. Ensure the **Google Photos** app on this Hub phone has Backup enabled for `DCIM/Camera`.
+6. For optional hourly cleanup on the hub, enable **AuraSync · Google Photos space cleanup** in Android accessibility settings. The service opens Google Photos’ Free up space screen and confirms backed-up copies when it recognizes the screen (Korean or English). A secure lock screen defers cleanup until the hub is unlocked. Turn the accessibility service off to stop the schedule.
 
 ### Step 2: Pair the Primary Phone (Sender Phone)
 1. Install and open **AuraSync** on your Primary daily-driver phone and keep the role set to **Primary Sender Node**.
