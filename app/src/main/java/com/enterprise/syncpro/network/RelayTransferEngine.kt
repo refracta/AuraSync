@@ -278,7 +278,9 @@ class RelayTransferEngine private constructor(private val context: Context) {
                 statusBanner = "Sync Stopped & Queue Cleared"
             )
             logEvent("INFO", "RelayControl", "Sync manually stopped; upload queue cleared.")
-            HubForegroundService.startOrUpdate(context, HubForegroundService.ACTION_STOP_SERVICE)
+            if (!vault.instantCaptureSync.value || vault.deviceRole.value == com.enterprise.syncpro.data.DeviceRole.SECONDARY_HUB) {
+                HubForegroundService.startOrUpdate(context, HubForegroundService.ACTION_STOP_SERVICE)
+            }
         }
     }
 
@@ -461,22 +463,20 @@ class RelayTransferEngine private constructor(private val context: Context) {
             val clientPriority = parts.getOrNull(7)?.toIntOrNull() ?: 3
             val clientIp = client.inetAddress?.hostAddress ?: "Wi-Fi LAN"
 
-            // Hub Hardware Safety Safeguards (Thermal, Battery, and Editable Free Storage Cutoff)
+            // Hub Hardware Safety Safeguards (Battery and Editable Free Storage Cutoff)
             val safety = networkMonitor.evaluateHardwareSafetyGuards(
-                tempCutoff = vault.tempCutoffCelsius.value,
                 batteryCutoff = vault.batteryCutoffPercent.value,
                 storageCutoffGb = vault.storageCutoffGb.value
             )
             val cutoffBytes = (vault.storageCutoffGb.value * 1024L * 1024L * 1024L).toLong()
             if (!safety.isSafeToSync || (safety.availableStorageBytes - fileSize) < cutoffBytes) {
                 val reason = when {
-                    safety.isThermalTripped -> "Hub temperature (${String.format(java.util.Locale.US, "%.1f", safety.temperatureCelsius)}°C) exceeds cutoff (${vault.tempCutoffCelsius.value}°C)"
                     safety.isLowBatteryTripped -> "Hub battery (${safety.batteryPercent}%) is below cutoff (${vault.batteryCutoffPercent.value}%)"
                     else -> "Hub storage (${formatBytes(safety.availableStorageBytes)}) is below cutoff (${vault.storageCutoffGb.value} GB)"
                 }
                 writer.println("REJECT_SAFETY_LIMIT|$reason")
-                logEvent("ERROR", "StorageGuard", "Rejected $originalName: $reason")
-                onLowStorageEmergencyCallback?.invoke()
+                logEvent("WARN", "SafetyLimit", "Rejected $originalName: $reason")
+                if ((safety.availableStorageBytes - fileSize) < cutoffBytes) onLowStorageEmergencyCallback?.invoke()
                 onSafetyAlertReceived?.invoke("Hub Safety Limit: Rejected incoming sync ($reason)")
                 return@withContext
             }
@@ -769,12 +769,10 @@ class RelayTransferEngine private constructor(private val context: Context) {
             while (isActive && priorityQueue.isNotEmpty()) {
                 // Respect user pause & hardware safety switches
                 val safety = networkMonitor.evaluateHardwareSafetyGuards(
-                    tempCutoff = vault.tempCutoffCelsius.value,
                     batteryCutoff = vault.batteryCutoffPercent.value
                 )
                 if (!safety.isSafeToSync) {
                     val reason = when {
-                        safety.isThermalTripped -> "Paused: Battery Temp ${String.format("%.1f", safety.temperatureCelsius)}°C exceeds cutoff (${vault.tempCutoffCelsius.value}°C)"
                         safety.isLowBatteryTripped -> "Paused: Battery ${safety.batteryPercent}% unplugged (< ${vault.batteryCutoffPercent.value}%)"
                         else -> "Paused: Storage below 1GB safety threshold"
                     }
@@ -815,11 +813,11 @@ class RelayTransferEngine private constructor(private val context: Context) {
                 _telemetry.value = _telemetry.value.copy(queuedFileCount = priorityQueue.size)
 
                 val outcome = executePrimaryFileRelay(task, token)
-                if (!outcome) {
-                    // Re-queue on transient network handover and wait briefly
+                if (outcome != RelayOutcome.COMPLETE) {
                     priorityQueue.put(task)
                     _uploadQueue.value = priorityQueue.toList().sortedDescending()
-                    delay(3_000)
+                    _telemetry.value = _telemetry.value.copy(queuedFileCount = priorityQueue.size)
+                    delay(if (outcome == RelayOutcome.HUB_DEFERRED) 30_000L else 3_000L)
                 }
             }
 
@@ -833,12 +831,14 @@ class RelayTransferEngine private constructor(private val context: Context) {
         }
     }
 
+    private enum class RelayOutcome { COMPLETE, RETRY, HUB_DEFERRED }
+
     private suspend fun executePrimaryFileRelay(
         task: RelayQueueTask,
         token: PairingToken
-    ): Boolean = withContext(Dispatchers.IO) {
+    ): RelayOutcome = withContext(Dispatchers.IO) {
         val sourceFile = File(task.filePath)
-        if (!sourceFile.exists() || !sourceFile.canRead()) return@withContext true
+        if (!sourceFile.exists() || !sourceFile.canRead()) return@withContext RelayOutcome.COMPLETE
 
         // Tier 1: Local Fast-Path Room Lookup (path + size + lastModified)
         val cachedEntry = dao.findFastPathMatch(task.filePath, task.fileSize, task.lastModified)
@@ -847,7 +847,7 @@ class RelayTransferEngine private constructor(private val context: Context) {
                 skippedDuplicateFiles = _telemetry.value.skippedDuplicateFiles + 1,
                 statusBanner = "Tier-1 Fast-Path Skip: ${task.fileName}"
             )
-            return@withContext true
+            return@withContext RelayOutcome.COMPLETE
         }
 
         val sha256 = cachedEntry?.sha256 ?: CryptoEngine.computeFileSha256Chunked(sourceFile)
@@ -875,7 +875,7 @@ class RelayTransferEngine private constructor(private val context: Context) {
             _telemetry.value = _telemetry.value.copy(
                 statusBanner = "No Hub IP found. Scan Hub QR Code or connect in Network tab."
             )
-            return@withContext false
+            return@withContext RelayOutcome.RETRY
         }
 
         var lastErrorMsg = "Connection failed"
@@ -923,13 +923,12 @@ class RelayTransferEngine private constructor(private val context: Context) {
                     when {
                         hubResponse.startsWith("REJECT_SAFETY_LIMIT") -> {
                             val reason = hubResponse.substringAfter("|", "Safety limit exceeded on Secondary Hub")
-                            setPaused(true)
-                            onSafetyAlertReceived?.invoke(reason)
                             _telemetry.value = _telemetry.value.copy(
-                                statusBanner = "Paused: $reason"
+                                currentSpeedMbps = 0f,
+                                statusBanner = "Waiting: $reason. Retrying in 30s."
                             )
-                            logEvent("WARN", "SafetyLimit", "Hub rejected: $reason")
-                            return@use false
+                            logEvent("WARN", "SafetyLimit", "Hub deferred: $reason")
+                            return@withContext RelayOutcome.HUB_DEFERRED
                         }
                         hubResponse == "SKIP_DUPLICATE" -> {
                             dao.markLocalFileSynced(sha256)
@@ -947,7 +946,7 @@ class RelayTransferEngine private constructor(private val context: Context) {
                                 statusBanner = "Hub Paused: Secondary Hub has < 1GB free storage."
                             )
                             logEvent("ERROR", "HubStorage", "Hub storage < 1GB! Transfer paused.")
-                            return@use false
+                            return@withContext RelayOutcome.RETRY
                         }
                         hubResponse == "REJECT_AUTH" -> {
                             setPaused(true)
@@ -955,7 +954,7 @@ class RelayTransferEngine private constructor(private val context: Context) {
                                 statusBanner = "Auth Failed: Please re-scan Hub QR Code or Re-connect."
                             )
                             logEvent("SECURITY", "Handshake", "Hub rejected pairing token/PIN.")
-                            return@use false
+                            return@withContext RelayOutcome.RETRY
                         }
                         hubResponse == "PROCEED_STREAM" -> {
                             // Stream E2EE payload in strict 64KB chunks with Daytime/Nighttime throttling
@@ -1013,14 +1012,14 @@ class RelayTransferEngine private constructor(private val context: Context) {
                 logEvent("WARN", "RelayTransfer", "Failed to connect to Hub at $host:$port: $lastErrorMsg")
             }.getOrDefault(false)
 
-            if (result) return@withContext true
+            if (result) return@withContext RelayOutcome.COMPLETE
         }
 
         _telemetry.value = _telemetry.value.copy(
             activeEndpointRoute = "Unreachable",
             statusBanner = "Cannot reach Hub at ${candidateHosts.map { "${it.first}:${it.second}" }.joinToString()} ($lastErrorMsg). Retrying..."
         )
-        false
+        RelayOutcome.RETRY
     }
 
     /**

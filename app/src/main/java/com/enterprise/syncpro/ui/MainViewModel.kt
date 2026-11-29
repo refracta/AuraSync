@@ -90,7 +90,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     val connectedDevices: StateFlow<List<ConnectedDeviceEntity>> = dao.observeConnectedDevices()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
-    val tempCutoffCelsius: StateFlow<Float> = vault.tempCutoffCelsius
     val batteryCutoffPercent: StateFlow<Int> = vault.batteryCutoffPercent
     val throttleStartHour: StateFlow<Int> = vault.throttleStartHour
     val throttleStartMinute: StateFlow<Int> = vault.throttleStartMinute
@@ -166,7 +165,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 networkMonitor.refreshNetworkInterfaces()
                 networkMonitor.evaluateHardwareSafetyGuards(
-                    tempCutoff = vault.tempCutoffCelsius.value,
                     batteryCutoff = vault.batteryCutoffPercent.value
                 )
                 refreshMediaBuckets()
@@ -378,13 +376,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun startFullBatchSyncNow() {
         viewModelScope.launch(Dispatchers.IO) {
             val safety = networkMonitor.evaluateHardwareSafetyGuards(
-                tempCutoff = vault.tempCutoffCelsius.value,
                 batteryCutoff = vault.batteryCutoffPercent.value,
                 storageCutoffGb = vault.storageCutoffGb.value
             )
             if (!safety.isSafeToSync) {
                 val reason = when {
-                    safety.isThermalTripped -> "Battery temperature (${String.format(Locale.US, "%.1f", safety.temperatureCelsius)}°C) exceeds cutoff (${vault.tempCutoffCelsius.value}°C)"
                     safety.isLowBatteryTripped -> "Battery (${safety.batteryPercent}%) is below cutoff (${vault.batteryCutoffPercent.value}%)"
                     else -> "Free storage (${formatBytes(safety.availableStorageBytes)}) is below cutoff (${vault.storageCutoffGb.value} GB)"
                 }
@@ -535,13 +531,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val startStr = format12HourTime(startHour, startMinute)
             val endStr = format12HourTime(endHour, endMinute)
             postToast("Throttle Window: $startStr to $endStr")
-        }
-    }
-
-    fun setTempCutoff(temp: Float) {
-        viewModelScope.launch(Dispatchers.IO) {
-            vault.setTempCutoff(temp)
-            postToast("Thermal cutoff set to ${String.format(Locale.US, "%.1f", temp)}°C")
         }
     }
 

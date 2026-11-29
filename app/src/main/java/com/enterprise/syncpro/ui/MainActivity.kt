@@ -4592,7 +4592,6 @@ private fun SafetySettingsModal(
 ) {
     val context = LocalContext.current
     val safety by viewModel.safetyStatus.collectAsState()
-    val tempCutoff by viewModel.tempCutoffCelsius.collectAsState()
     val batteryCutoff by viewModel.batteryCutoffPercent.collectAsState()
 
     AlertDialog(
@@ -4674,42 +4673,6 @@ private fun SafetySettingsModal(
                     Icon(Icons.Default.Bolt, contentDescription = null, modifier = Modifier.size(18.dp), tint = EmeraldNeon)
                     Spacer(modifier = Modifier.width(6.dp))
                     Text("Exempt from Battery Optimization", fontWeight = FontWeight.SemiBold)
-                }
-
-                HorizontalDivider(
-                    modifier = Modifier.padding(vertical = 2.dp),
-                    color = MaterialTheme.colorScheme.outlineVariant
-                )
-
-                // Temperature Cutoff Slider (Manual)
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text("Thermal Cutoff Threshold", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
-                        Text(
-                            text = String.format(Locale.US, "%.0f°C", tempCutoff),
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = CrimsonAlert
-                        )
-                    }
-                    Spacer(modifier = Modifier.height(2.dp))
-                    Text(
-                        text = "Transfers automatically pause when device battery temperature reaches or exceeds this limit.",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Slider(
-                        value = tempCutoff,
-                        onValueChange = {
-                            viewModel.setTempCutoff(it)
-                        },
-                        valueRange = 35f..55f,
-                        steps = 0
-                    )
                 }
 
                 HorizontalDivider(

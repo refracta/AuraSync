@@ -31,6 +31,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -58,7 +59,7 @@ class HubForegroundService : Service() {
         notificationManager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
 
         createNotificationChannels()
-        acquireHardwareLocks()
+        initializeHardwareLocks()
         registerMediaStoreInstantCaptureObserver()
 
         relayEngine.onLowStorageEmergencyCallback = {
@@ -107,9 +108,10 @@ class HubForegroundService : Service() {
     private fun ensureForegroundNotification() {
         val state = relayEngine.telemetry.value
         val isHub = vault.deviceRole.value == DeviceRole.SECONDARY_HUB
+        val watching = !isHub && vault.instantCaptureSync.value
         val isSyncActive = state.isRunning || state.queuedFileCount > 0
         val isSyncPaused = state.isPaused && (state.queuedFileCount > 0 || state.isRunning)
-        val isSyncCompleted = state.completedSessionFiles > 0 && state.queuedFileCount == 0 && !state.isRunning
+        val isSyncCompleted = !watching && state.completedSessionFiles > 0 && state.queuedFileCount == 0 && !state.isRunning
 
         val roleLabel = if (isHub) "Secondary Hub (Receiver)" else "Primary Node (Sender)"
         val progressPercent = (state.activeFileProgress * 100f).roundToInt().coerceIn(0, 100)
@@ -119,7 +121,8 @@ class HubForegroundService : Service() {
             isSyncPaused -> "Sync Paused • Queue: ${state.queuedFileCount}"
             state.isRunning && state.activeFileName != "Idle" -> "${state.activeFileName} • $speedFormatted • Queue: ${state.queuedFileCount}"
             isHub -> "Hub Ready • Listening on TCP :${NetworkAndSafetyMonitor.DEFAULT_HUB_PORT}"
-            else -> "AuraSync Engine Standby"
+            watching && !isSyncActive -> "Watching selected folders for new photos and videos"
+            else -> state.statusBanner
         }
 
         val notification = buildTelemetryNotification(
@@ -135,8 +138,7 @@ class HubForegroundService : Service() {
             startForeground(
                 NOTIFICATION_ID_FOREGROUND,
                 notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC or
-                        ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
             )
         } else {
             startForeground(NOTIFICATION_ID_FOREGROUND, notification)
@@ -157,59 +159,16 @@ class HubForegroundService : Service() {
         }
 
         serviceScope.launch {
-            relayEngine.telemetry.collectLatest { state ->
-                val isHub = vault.deviceRole.value == DeviceRole.SECONDARY_HUB
-                val isSyncActive = state.isRunning || state.queuedFileCount > 0
-                val isSyncPaused = state.isPaused && (state.queuedFileCount > 0 || state.isRunning)
-                val isSyncCompleted = state.completedSessionFiles > 0 && state.queuedFileCount == 0 && !state.isRunning
-
-                if (!isHub && !isSyncActive && !isSyncPaused && !isSyncCompleted) {
-                    // Sync is idle/stopped on Primary Node -> remove notification & stop service cleanly
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                        stopForeground(STOP_FOREGROUND_REMOVE)
-                    } else {
-                        @Suppress("DEPRECATION")
-                        stopForeground(true)
-                    }
-                    notificationManager.cancel(NOTIFICATION_ID_FOREGROUND)
+            combine(relayEngine.telemetry, vault.deviceRole, vault.instantCaptureSync) { state, role, instant ->
+                Triple(state, role, instant)
+            }.collectLatest { (state, role, instant) ->
+                updateHardwareLocks()
+                if (role == DeviceRole.PRIMARY_SENDER && !instant && !state.isRunning &&
+                    state.queuedFileCount == 0 && state.completedSessionFiles == 0) {
+                    stopForeground(STOP_FOREGROUND_REMOVE)
                     stopSelf()
-                    return@collectLatest
-                }
-
-                val roleLabel = if (isHub) {
-                    "Secondary Hub (Receiver)"
                 } else {
-                    "Primary Node (Sender)"
-                }
-
-                val progressPercent = (state.activeFileProgress * 100f).roundToInt().coerceIn(0, 100)
-                val speedFormatted = String.format("%.2f MB/s", state.currentSpeedMbps)
-                val bodyText = when {
-                    isSyncCompleted -> "Sync Completed • ${state.completedSessionFiles} files transferred"
-                    isSyncPaused -> "Sync Paused • Queue: ${state.queuedFileCount}"
-                    state.isRunning && state.activeFileName != "Idle" -> "${state.activeFileName} • $speedFormatted • Queue: ${state.queuedFileCount}"
-                    isHub -> "Hub Ready • Listening on TCP :${NetworkAndSafetyMonitor.DEFAULT_HUB_PORT}"
-                    else -> "${state.statusBanner} • Queue: ${state.queuedFileCount}"
-                }
-
-                val updatedNotification = buildTelemetryNotification(
-                    title = if (isSyncCompleted) "AuraSync • Sync Completed" else "AuraSync • $roleLabel",
-                    statusText = bodyText,
-                    progress = progressPercent,
-                    isIndeterminate = false,
-                    isPaused = isSyncPaused,
-                    isCompleted = isSyncCompleted
-                )
-
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    startForeground(
-                        NOTIFICATION_ID_FOREGROUND,
-                        updatedNotification,
-                        ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC or
-                                ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
-                    )
-                } else {
-                    startForeground(NOTIFICATION_ID_FOREGROUND, updatedNotification)
+                    ensureForegroundNotification()
                 }
             }
         }
@@ -219,15 +178,8 @@ class HubForegroundService : Service() {
         watchdogJob?.cancel()
         watchdogJob = serviceScope.launch {
             while (isActive) {
-                // Renew WakeLock lease safely before expiration
-                if (wakeLock?.isHeld == false) {
-                    runCatching { wakeLock?.acquire(12 * 60 * 60 * 1000L) }
-                }
-                if (wifiLock?.isHeld == false) {
-                    runCatching { wifiLock?.acquire() }
-                }
+                updateHardwareLocks()
                 val safety = networkMonitor.evaluateHardwareSafetyGuards(
-                    tempCutoff = vault.tempCutoffCelsius.value,
                     batteryCutoff = vault.batteryCutoffPercent.value
                 )
                 if (safety.isLowStorageTripped && vault.deviceRole.value == DeviceRole.SECONDARY_HUB) {
@@ -239,7 +191,7 @@ class HubForegroundService : Service() {
     }
 
     @Suppress("DEPRECATION")
-    private fun acquireHardwareLocks() {
+    private fun initializeHardwareLocks() {
         runCatching {
             val powerManager = getSystemService(Context.POWER_SERVICE) as PowerManager
             wakeLock = powerManager.newWakeLock(
@@ -247,7 +199,6 @@ class HubForegroundService : Service() {
                 "SyncPro::UnstoppableRelayWakeLock"
             ).apply {
                 setReferenceCounted(false)
-                acquire(12 * 60 * 60 * 1000L)
             }
 
             val wifiManager = applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
@@ -258,8 +209,20 @@ class HubForegroundService : Service() {
             }
             wifiLock = wifiManager.createWifiLock(lockMode, "SyncPro::HighPerfWifiLock").apply {
                 setReferenceCounted(false)
-                acquire()
             }
+        }
+    }
+
+    @Synchronized
+    private fun updateHardwareLocks() {
+        val active = vault.deviceRole.value == DeviceRole.SECONDARY_HUB || relayEngine.telemetry.value.isRunning
+        wakeLock?.let { lock ->
+            if (active && !lock.isHeld) lock.acquire(12 * 60 * 60 * 1000L)
+            else if (!active && lock.isHeld) lock.release()
+        }
+        wifiLock?.let { lock ->
+            if (active && !lock.isHeld) lock.acquire()
+            else if (!active && lock.isHeld) lock.release()
         }
     }
 
@@ -275,13 +238,14 @@ class HubForegroundService : Service() {
                         context = applicationContext,
                         withinLastSeconds = 180
                     )
-                    if (recentTasks.isNotEmpty()) {
-                        relayEngine.setPaused(false)
-                        relayEngine.enqueueTasks(recentTasks, isUrgentInstantUpload = true)
+                    val buckets = vault.enabledBuckets.value
+                    val selected = recentTasks.filter { task -> buckets.any { it.equals(task.bucketName, ignoreCase = true) } }
+                    if (selected.isNotEmpty()) {
+                        relayEngine.enqueueTasks(selected, isUrgentInstantUpload = true)
                         relayEngine.logEvent(
                             "INFO",
                             "InstantCapture",
-                            "Auto-detected ${recentTasks.size} new camera capture(s), uploaded immediately"
+                            "Queued ${selected.size} recent captures from selected folders"
                         )
                     }
                 }
@@ -319,7 +283,7 @@ class HubForegroundService : Service() {
                 "AuraSync Storage & Safety Alerts",
                 NotificationManager.IMPORTANCE_HIGH
             ).apply {
-                description = "Critical alerts when Hub storage drops below 1GB or thermal limits trip"
+                description = "Critical alerts when Hub storage drops below 1GB"
                 enableVibration(true)
             }
 

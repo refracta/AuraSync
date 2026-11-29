@@ -54,7 +54,6 @@ data class ExportedConfiguration(
     val throttleEndMinute: Int = 0,
     val instantCaptureSync: Boolean,
     val devicePriorityWeight: Int,
-    val tempCutoffCelsius: Float = 45.0f,
     val batteryCutoffPercent: Int = 15
 )
 
@@ -135,8 +134,6 @@ class VaultManager private constructor(context: Context) {
     private val _devicePriorityWeight = MutableStateFlow(3) // 1..5 priority
     val devicePriorityWeight: StateFlow<Int> = _devicePriorityWeight.asStateFlow()
 
-    private val _tempCutoffCelsius = MutableStateFlow(45.0f)
-    val tempCutoffCelsius: StateFlow<Float> = _tempCutoffCelsius.asStateFlow()
 
     private val _batteryCutoffPercent = MutableStateFlow(15)
     val batteryCutoffPercent: StateFlow<Int> = _batteryCutoffPercent.asStateFlow()
@@ -194,7 +191,6 @@ class VaultManager private constructor(context: Context) {
         _throttleEndMinute.value = encryptedPrefs.getInt(KEY_THROTTLE_END_MINUTE, 0)
         _instantCaptureSync.value = encryptedPrefs.getBoolean(KEY_INSTANT_CAPTURE, true)
         _devicePriorityWeight.value = encryptedPrefs.getInt(KEY_PRIORITY_WEIGHT, 3).coerceIn(1, 5)
-        _tempCutoffCelsius.value = encryptedPrefs.getFloat(KEY_TEMP_CUTOFF, 45.0f)
         _batteryCutoffPercent.value = encryptedPrefs.getInt(KEY_BATTERY_CUTOFF, 15)
         _storageCutoffGb.value = encryptedPrefs.getFloat(KEY_STORAGE_CUTOFF, 1.0f)
         _isPinConfigured.value = !encryptedPrefs.getString(KEY_PIN_HASH, null).isNullOrBlank()
@@ -418,12 +414,6 @@ class VaultManager private constructor(context: Context) {
         _throttleEndMinute.value = em
     }
 
-    suspend fun setTempCutoff(temp: Float) = withContext(Dispatchers.IO) {
-        val safeTemp = temp.coerceIn(30.0f, 60.0f)
-        encryptedPrefs.edit().putFloat(KEY_TEMP_CUTOFF, safeTemp).commit()
-        _tempCutoffCelsius.value = safeTemp
-    }
-
     suspend fun setBatteryCutoff(percent: Int) = withContext(Dispatchers.IO) {
         val safePercent = percent.coerceIn(5, 50)
         encryptedPrefs.edit().putInt(KEY_BATTERY_CUTOFF, safePercent).commit()
@@ -464,7 +454,6 @@ class VaultManager private constructor(context: Context) {
             throttleEndMinute = _throttleEndMinute.value,
             instantCaptureSync = _instantCaptureSync.value,
             devicePriorityWeight = _devicePriorityWeight.value,
-            tempCutoffCelsius = _tempCutoffCelsius.value,
             batteryCutoffPercent = _batteryCutoffPercent.value
         )
         json.encodeToString(config)
@@ -490,7 +479,6 @@ class VaultManager private constructor(context: Context) {
                 .putInt(KEY_THROTTLE_END_MINUTE, config.throttleEndMinute.coerceIn(0, 59))
                 .putBoolean(KEY_INSTANT_CAPTURE, config.instantCaptureSync)
                 .putInt(KEY_PRIORITY_WEIGHT, config.devicePriorityWeight.coerceIn(1, 5))
-                .putFloat(KEY_TEMP_CUTOFF, config.tempCutoffCelsius.coerceIn(30f, 60f))
                 .putInt(KEY_BATTERY_CUTOFF, config.batteryCutoffPercent.coerceIn(5, 50))
                 .commit()
             loadInitialVaultState()
@@ -517,7 +505,6 @@ class VaultManager private constructor(context: Context) {
         private const val KEY_THROTTLE_END_MINUTE = "throttle_end_minute"
         private const val KEY_INSTANT_CAPTURE = "instant_capture"
         private const val KEY_PRIORITY_WEIGHT = "priority_weight"
-        private const val KEY_TEMP_CUTOFF = "temp_cutoff"
         private const val KEY_BATTERY_CUTOFF = "battery_cutoff"
         private const val KEY_STORAGE_CUTOFF = "storage_cutoff_gb"
         private const val KEY_PIN_HASH = "pin_hash"

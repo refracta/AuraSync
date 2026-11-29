@@ -42,12 +42,11 @@ data class HardwareSafetyStatus(
     val availableStorageBytes: Long = 10L * 1024 * 1024 * 1024,
     val totalStorageBytes: Long = 64L * 1024 * 1024 * 1024,
     val storageCutoffGb: Float = 1.0f,
-    val isThermalTripped: Boolean = false,
     val isLowBatteryTripped: Boolean = false,
     val isLowStorageTripped: Boolean = false
 ) {
     val isSafeToSync: Boolean
-        get() = !isThermalTripped && !isLowBatteryTripped && !isLowStorageTripped
+        get() = !isLowBatteryTripped && !isLowStorageTripped
 }
 
 class NetworkAndSafetyMonitor private constructor(private val context: Context) {
@@ -211,10 +210,9 @@ class NetworkAndSafetyMonitor private constructor(private val context: Context) 
     }
 
     /**
-     * Evaluates Thermal, Battery, and Storage (< 1GB free) safety guards.
+     * Evaluates Battery and Storage (< 1GB free) safety guards.
      */
     suspend fun evaluateHardwareSafetyGuards(
-        tempCutoff: Float = 45.0f,
         batteryCutoff: Int = 15,
         storageCutoffGb: Float = 1.0f
     ): HardwareSafetyStatus = withContext(Dispatchers.IO) {
@@ -237,7 +235,6 @@ class NetworkAndSafetyMonitor private constructor(private val context: Context) 
         val totalBytes = statFs.totalBytes
         val cutoffBytes = (storageCutoffGb * 1024L * 1024L * 1024L).toLong()
 
-        val thermalTripped = tempCelsius > tempCutoff
         val lowBatteryTripped = !isCharging && batteryPct < batteryCutoff
         val lowStorageTripped = availableBytes < cutoffBytes
 
@@ -248,7 +245,6 @@ class NetworkAndSafetyMonitor private constructor(private val context: Context) 
             availableStorageBytes = availableBytes,
             totalStorageBytes = totalBytes,
             storageCutoffGb = storageCutoffGb,
-            isThermalTripped = thermalTripped,
             isLowBatteryTripped = lowBatteryTripped,
             isLowStorageTripped = lowStorageTripped
         )

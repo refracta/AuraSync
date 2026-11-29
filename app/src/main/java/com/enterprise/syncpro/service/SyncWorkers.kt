@@ -37,14 +37,13 @@ class AutomatedRelayWorker(
         }
 
         val safety = networkMonitor.evaluateHardwareSafetyGuards(
-            tempCutoff = vault.tempCutoffCelsius.value,
             batteryCutoff = vault.batteryCutoffPercent.value
         )
         if (!safety.isSafeToSync) {
             relayEngine.logEvent(
                 "WARN",
                 "WorkManager",
-                "Skipped scheduled sync due to thermal/battery/storage safety switch."
+                "Skipped scheduled sync due to battery/storage safety switch."
             )
             return@withContext if (runAttemptCount < MAX_WORK_RETRIES) Result.retry() else Result.failure()
         }

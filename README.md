@@ -108,8 +108,7 @@ Many users own a secondary device capable of **Unlimited Google Photos Backup** 
 ### 6. Safety Switches & Microscopic Edge-Case Guards
 - **Atomic Temporary File Writes:** Incoming payloads stream into hidden staging files (`.tmp_[sha256]_[filename]`) and must pass a post-transfer SHA-256 checksum verification before being atomically committed to `MediaStore` (`DCIM/Camera`).
 - **Filename Collision Guard:** Appends an 8-character cryptographic hash suffix (`IMG_0001_A9F40C12.jpg`) so files with identical names from multiple phones never overwrite each other.
-- **Thermal, Battery & Low-Storage Guards:**
-  - Automatically pauses transfers if battery temperature exceeds $45^\circ\text{C}$ ($104^\circ\text{F}$).
+- **Battery & Low-Storage Guards:**
   - Pauses background sync if battery drops below $15\%$ while unplugged.
   - Rejects incoming transfers and fires an emergency notification if Secondary Hub free storage drops below $1\text{ GB}$.
 - **Config JSON Export & Import:** Backup and restore paired tokens, schedules, and folder preferences in one tap.
