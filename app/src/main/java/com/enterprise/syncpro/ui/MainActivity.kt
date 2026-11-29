@@ -2681,17 +2681,18 @@ private fun NetworkAndVaultScreen(
                                                 fontWeight = FontWeight.Bold
                                             )
                                             Spacer(modifier = Modifier.height(3.dp))
-                                            Text(
-                                                text = "Local Wi-Fi Route: ${token.localIp}:${token.port}",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = EmeraldNeon
-                                            )
-                                            Spacer(modifier = Modifier.height(2.dp))
-                                            Text(
-                                                text = "Fallback Route: ${token.tailscaleOrWanHost}",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
+                                            token.configuredHosts.forEachIndexed { index, host ->
+                                                val label = when {
+                                                    token.remoteHostOnly -> "Hub address"
+                                                    index == 0 -> "Local Wi-Fi route"
+                                                    else -> "Fallback route"
+                                                }
+                                                Text(
+                                                    text = "$label: $host:${token.port}",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = if (index == 0) EmeraldNeon else MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -2762,6 +2763,7 @@ private fun NetworkAndVaultScreen(
 
             // Zero-Config mDNS (_syncvault._tcp.) Local Discovery
             item {
+                if (role == DeviceRole.PRIMARY_SENDER && pairingToken?.remoteHostOnly == true) return@item
                 Card(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(18.dp),

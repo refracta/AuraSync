@@ -142,7 +142,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             relayEngine.startSecondaryHubServer(NetworkAndSafetyMonitor.DEFAULT_HUB_PORT)
             HubForegroundService.startOrUpdate(appContext)
         } else {
-            networkMonitor.startMdnsDiscovery()
+            networkMonitor.startMdnsDiscovery(vault.pairingToken.value)
         }
         SyncWorkers.scheduleDailyAutomatedSync(appContext)
         refreshAllState()
@@ -177,7 +177,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     relayEngine.startSecondaryHubServer(NetworkAndSafetyMonitor.DEFAULT_HUB_PORT)
                     HubForegroundService.startOrUpdate(appContext)
                 } else {
-                    networkMonitor.startMdnsDiscovery()
+                    networkMonitor.startMdnsDiscovery(vault.pairingToken.value)
                 }
                 refreshConnectedDevices()
                 postToast("Telemetry, media index & network discovery refreshed")
@@ -207,7 +207,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val lanIp = networkMonitor.localLanIp.value
             val savedHub = vault.pairingToken.value?.takeIf { it.hubDeviceId == hubId }
             val savedRemoteHost = savedHub?.run { tailscaleOrWanHost.takeIf { it.isNotBlank() && it != localIp } }
-            val wanHost = customWanOrTailscaleHost?.takeIf { it.isNotBlank() }
+            val customHost = customWanOrTailscaleHost?.trim()?.takeIf { it.isNotEmpty() }
+            val wanHost = customHost
                 ?: savedRemoteHost
                 ?: networkMonitor.tailscaleIp.value
                 ?: lanIp
@@ -215,7 +216,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val token = PairingToken(
                 hubDeviceId = hubId,
                 hubDeviceName = "${Build.MANUFACTURER} ${Build.MODEL} Hub",
-                localIp = lanIp,
+                localIp = if (customHost != null || savedHub?.remoteHostOnly == true) "" else lanIp,
                 tailscaleOrWanHost = wanHost,
                 port = NetworkAndSafetyMonitor.DEFAULT_HUB_PORT,
                 pinHash = pinHash,
@@ -244,7 +245,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             } else {
                 relayEngine.stopSecondaryHubServer()
                 networkMonitor.stopMdnsHubBroadcast()
-                networkMonitor.startMdnsDiscovery()
+                networkMonitor.startMdnsDiscovery(vault.pairingToken.value)
             }
             relayEngine.logEvent("INFO", "RoleEngine", "Switched active role to ${role.name}")
         }
@@ -344,11 +345,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val token = vault.decodePairingTokenFromJson(rawJson)
             if (token != null && PairedTransport.validToken(token)) {
                 vault.savePairingToken(token)
+                networkMonitor.startMdnsDiscovery(token)
                 refreshConnectedDevices()
                 relayEngine.logEvent(
                     "SECURITY",
                     "QRPairing",
-                    "Paired with Hub ${token.hubDeviceName} (${token.localIp} / ${token.tailscaleOrWanHost})"
+                    "Paired with Hub ${token.hubDeviceName} (${token.configuredHosts.joinToString()})"
                 )
                 postToast("Paired with ${token.hubDeviceName}")
             } else {
@@ -366,9 +368,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 postToast("Scan the QR code on your hub to pair first")
                 return@launch
             }
-            val updated = if (port == null) token.copy(tailscaleOrWanHost = address)
+            val updated = if (port == null) token.copy(localIp = "", tailscaleOrWanHost = address)
                 else token.copy(localIp = address, port = port)
             vault.savePairingToken(updated)
+            networkMonitor.startMdnsDiscovery(updated)
             refreshConnectedDevices()
         }
     }
@@ -661,11 +664,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val myTraffic = dao.getTotalSyncedBytes()
 
             if (role == DeviceRole.PRIMARY_SENDER && token != null) {
-                val hubEndpoint = if (token.localIp.isNotBlank() && token.localIp != "0.0.0.0") token.localIp else token.tailscaleOrWanHost
+                val hubEndpoint = token.configuredHosts.firstOrNull() ?: return@launch
                 val scheduleStr = format12HourTime(myScheduleHour, myScheduleMinute)
                 dao.upsertConnectedDevice(
                     ConnectedDeviceEntity(
-                        deviceId = token.hubDeviceId.ifEmpty { "hub_${token.localIp}" },
+                        deviceId = token.hubDeviceId.ifEmpty { "hub_${hubEndpoint}" },
                         deviceName = token.hubDeviceName.ifEmpty { "AuraSync Hub" },
                         ipAddress = "$hubEndpoint:${token.port}",
                         role = "SECONDARY_HUB",

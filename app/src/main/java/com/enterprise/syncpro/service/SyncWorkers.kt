@@ -116,9 +116,7 @@ class AutomatedRelayWorker(
     }
 
     private suspend fun probeHubReachability(token: PairingToken): Boolean = withContext(Dispatchers.IO) {
-        val candidates = listOf(token.localIp, token.tailscaleOrWanHost).filter {
-            it.isNotBlank() && it != "0.0.0.0"
-        }
+        val candidates = token.configuredHosts
         for (host in candidates) {
             val reachable = runCatching {
                 PairedTransport.connect(token, host, token.port, 4_000).use { true }

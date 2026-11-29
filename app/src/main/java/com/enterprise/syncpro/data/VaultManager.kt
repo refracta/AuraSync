@@ -35,7 +35,13 @@ data class PairingToken(
     val e2eeSharedSecretHex: String,
     val issuedAt: Long = System.currentTimeMillis(),
     val hubCertificate: String = ""
-)
+) {
+    val remoteHostOnly: Boolean
+        get() = (localIp.isBlank() || localIp == "0.0.0.0") && tailscaleOrWanHost.isNotBlank() && tailscaleOrWanHost != "0.0.0.0"
+
+    val configuredHosts: List<String>
+        get() = listOf(localIp, tailscaleOrWanHost).filter { it.isNotBlank() && it != "0.0.0.0" }.distinct()
+}
 
 @Serializable
 data class ExportedConfiguration(

@@ -15,6 +15,7 @@ import android.os.BatteryManager
 import android.os.Build
 import android.os.Environment
 import android.os.StatFs
+import com.enterprise.syncpro.data.PairingToken
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -304,8 +305,12 @@ class NetworkAndSafetyMonitor private constructor(private val context: Context) 
     /**
      * Discovers `_syncvault._tcp.` Secondary Hubs on local Wi-Fi.
      */
-    fun startMdnsDiscovery() {
+    fun startMdnsDiscovery(token: PairingToken?) {
         stopMdnsDiscovery()
+        if (token?.remoteHostOnly == true) {
+            _discoveredHubs.value = emptyList()
+            return
+        }
         runCatching {
             if (multicastLock == null) {
                 multicastLock = wifiManager.createMulticastLock("SyncProDiscoveryLock").apply {

@@ -153,7 +153,7 @@ class HubForegroundService : Service() {
                     relayEngine.startSecondaryHubServer(NetworkAndSafetyMonitor.DEFAULT_HUB_PORT)
                 } else {
                     relayEngine.stopSecondaryHubServer()
-                    networkMonitor.startMdnsDiscovery()
+                    networkMonitor.startMdnsDiscovery(vault.pairingToken.value)
                 }
             }
         }

@@ -864,11 +864,11 @@ class RelayTransferEngine private constructor(private val context: Context) {
             )
         )
 
-        // Resolve endpoint: Try mDNS / LAN first, then seamlessly fallback to Tailscale / WAN
         val candidateHosts = buildList {
-            networkMonitor.discoveredHubs.value.forEach { add(it.hostAddress to it.port) }
-            if (token.localIp.isNotBlank() && token.localIp != "0.0.0.0") add(token.localIp to token.port)
-            if (token.tailscaleOrWanHost.isNotBlank()) add(token.tailscaleOrWanHost to token.port)
+            if (!token.remoteHostOnly) {
+                networkMonitor.discoveredHubs.value.forEach { add(it.hostAddress to it.port) }
+            }
+            token.configuredHosts.forEach { add(it to token.port) }
         }.distinct()
 
         if (candidateHosts.isEmpty()) {
@@ -1077,7 +1077,7 @@ class RelayTransferEngine private constructor(private val context: Context) {
         clientConfigTimestamp: Long = 0L
     ): List<com.enterprise.syncpro.data.ConnectedDeviceEntity> = withContext(Dispatchers.IO) {
         val results = mutableListOf<com.enterprise.syncpro.data.ConnectedDeviceEntity>()
-        val candidates = listOf(token.localIp, token.tailscaleOrWanHost).filter { it.isNotBlank() && it != "0.0.0.0" }
+        val candidates = token.configuredHosts
         for (host in candidates) {
             try {
                 PairedTransport.connect(token, host, token.port, 3000).use { socket ->
@@ -1135,7 +1135,7 @@ class RelayTransferEngine private constructor(private val context: Context) {
         reason: String,
         value: String = ""
     ): Boolean = withContext(Dispatchers.IO) {
-        val candidates = listOf(token.localIp, token.tailscaleOrWanHost).filter { it.isNotBlank() && it != "0.0.0.0" }
+        val candidates = token.configuredHosts
         for (host in candidates) {
             try {
                 PairedTransport.connect(token, host, token.port, 3000).use { socket ->
@@ -1161,7 +1161,7 @@ class RelayTransferEngine private constructor(private val context: Context) {
         scheduleMinute: Int,
         configTimestamp: Long = System.currentTimeMillis()
     ): Boolean = withContext(Dispatchers.IO) {
-        val candidates = listOf(token.localIp, token.tailscaleOrWanHost).filter { it.isNotBlank() && it != "0.0.0.0" }
+        val candidates = token.configuredHosts
         for (host in candidates) {
             try {
                 PairedTransport.connect(token, host, token.port, 3000).use { socket ->
