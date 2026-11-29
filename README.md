@@ -15,6 +15,12 @@ Built with **Kotlin, Jetpack Compose (Material 3), Room Database, and WorkManage
 
 ---
 
+## Pairing on this fork
+
+Build this branch for the hub and each sender. On the hub, open Network, unlock the vault and display the QR code. Scan it once on each sender. The QR contains the hub's TLS certificate and a shared pairing secret. Each connection verifies the certificate, then proves possession of the secret before sending a command. Discovery and manually entered addresses only change how an already paired sender reaches its hub.
+
+When upgrading from upstream v1.0.0, scan a new QR code. Reinstalling the hub generates a new Android Keystore identity and requires pairing the senders again. Every device that has the current QR or an exported pairing configuration can connect.
+
 ## 📦 Releases & Downloads
 
 | Release | Universal Production APK | Changes | Status |

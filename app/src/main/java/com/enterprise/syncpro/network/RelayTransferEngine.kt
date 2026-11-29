@@ -36,6 +36,8 @@ import java.io.FileOutputStream
 import java.io.InputStreamReader
 import java.io.PrintWriter
 import java.net.InetSocketAddress
+import javax.net.ssl.SSLSocket
+import java.io.IOException
 import java.net.ServerSocket
 import java.net.Socket
 import java.util.Calendar
@@ -290,7 +292,8 @@ class RelayTransferEngine private constructor(private val context: Context) {
             runCatching {
                 val deviceId = vault.getOrCreateDeviceId()
                 networkMonitor.startMdnsHubBroadcast(port, deviceId)
-                serverSocket = ServerSocket().apply {
+                val pairingSecret = vault.getOrCreateHubSecretHex()
+                serverSocket = PairedTransport.serverSocket().apply {
                     reuseAddress = true
                     bind(InetSocketAddress("0.0.0.0", port))
                 }
@@ -304,7 +307,13 @@ class RelayTransferEngine private constructor(private val context: Context) {
                 while (isActive) {
                     val clientSocket = serverSocket?.accept() ?: break
                     launch(Dispatchers.IO) {
-                        handleIncomingClientConnection(clientSocket)
+                        try {
+                            (clientSocket as SSLSocket).use { peer ->
+                                if (PairedTransport.acceptClient(peer, pairingSecret)) handleIncomingClientConnection(peer)
+                            }
+                        } catch (_: IOException) {
+                            // A failed handshake or a disconnect affects this connection only.
+                        }
                     }
                 }
             }.onFailure { err ->
@@ -886,8 +895,7 @@ class RelayTransferEngine private constructor(private val context: Context) {
                 statusBanner = "Connecting to Hub at $host:$port..."
             )
             val result = runCatching {
-                Socket().use { socket ->
-                    socket.connect(InetSocketAddress(host, port), 6_000)
+                PairedTransport.connect(token, host, port, 6_000).use { socket ->
                     socket.soTimeout = 30_000
                     socket.sendBufferSize = CryptoEngine.CHUNK_SIZE_64KB
 
@@ -1083,9 +1091,7 @@ class RelayTransferEngine private constructor(private val context: Context) {
         val candidates = listOf(token.localIp, token.tailscaleOrWanHost).filter { it.isNotBlank() && it != "0.0.0.0" }
         for (host in candidates) {
             try {
-                Socket().use { socket ->
-                    socket.soTimeout = 3000
-                    socket.connect(InetSocketAddress(host, token.port), 3000)
+                PairedTransport.connect(token, host, token.port, 3000).use { socket ->
                     val writer = PrintWriter(socket.getOutputStream(), true)
                     val reader = BufferedReader(InputStreamReader(socket.getInputStream(), Charsets.UTF_8))
                     writer.println("QUERY_HUB_PEERS|$clientDeviceId|$clientDeviceName|$scheduleHour|$scheduleMinute|$bandwidthLimitKbps|$trafficBytes|$clientConfigTimestamp")
@@ -1143,9 +1149,7 @@ class RelayTransferEngine private constructor(private val context: Context) {
         val candidates = listOf(token.localIp, token.tailscaleOrWanHost).filter { it.isNotBlank() && it != "0.0.0.0" }
         for (host in candidates) {
             try {
-                Socket().use { socket ->
-                    socket.soTimeout = 3000
-                    socket.connect(InetSocketAddress(host, token.port), 3000)
+                PairedTransport.connect(token, host, token.port, 3000).use { socket ->
                     val writer = PrintWriter(socket.getOutputStream(), true)
                     writer.println("SAFETY_ALERT|$deviceName|$reason|$value")
                     return@withContext true
@@ -1171,9 +1175,7 @@ class RelayTransferEngine private constructor(private val context: Context) {
         val candidates = listOf(token.localIp, token.tailscaleOrWanHost).filter { it.isNotBlank() && it != "0.0.0.0" }
         for (host in candidates) {
             try {
-                Socket().use { socket ->
-                    socket.soTimeout = 3000
-                    socket.connect(InetSocketAddress(host, token.port), 3000)
+                PairedTransport.connect(token, host, token.port, 3000).use { socket ->
                     val writer = PrintWriter(socket.getOutputStream(), true)
                     val reader = BufferedReader(InputStreamReader(socket.getInputStream(), Charsets.UTF_8))
                     writer.println("UPDATE_DEVICE_CONFIG|$targetDeviceId|$bandwidthLimitKbps|$scheduleHour|$scheduleMinute|$configTimestamp")

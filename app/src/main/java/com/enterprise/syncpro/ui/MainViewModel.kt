@@ -20,6 +20,7 @@ import com.enterprise.syncpro.media.MediaAndQrEngine
 import com.enterprise.syncpro.media.MediaBucketSummary
 import com.enterprise.syncpro.network.DiscoveredHubEndpoint
 import com.enterprise.syncpro.network.HardwareSafetyStatus
+import com.enterprise.syncpro.network.PairedTransport
 import com.enterprise.syncpro.network.NetworkAndSafetyMonitor
 import com.enterprise.syncpro.network.RelayQueueTask
 import com.enterprise.syncpro.network.RelayTransferEngine
@@ -218,7 +219,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 tailscaleOrWanHost = wanHost,
                 port = NetworkAndSafetyMonitor.DEFAULT_HUB_PORT,
                 pinHash = pinHash,
-                e2eeSharedSecretHex = secretHex
+                e2eeSharedSecretHex = secretHex,
+                hubCertificate = PairedTransport.certificateForQr()
             )
             if (vault.deviceRole.value == DeviceRole.SECONDARY_HUB) {
                 vault.savePairingToken(token)
@@ -340,7 +342,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun onQrPayloadScanned(rawJson: String) {
         viewModelScope.launch(Dispatchers.IO) {
             val token = vault.decodePairingTokenFromJson(rawJson)
-            if (token != null) {
+            if (token != null && PairedTransport.validToken(token)) {
                 vault.savePairingToken(token)
                 refreshConnectedDevices()
                 relayEngine.logEvent(
@@ -355,60 +357,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun pairWithDiscoveredMdnsHub(endpoint: DiscoveredHubEndpoint, sharedSecretHex: String, pin: String) {
+    fun reconnectToHub(host: String, port: Int? = null) {
         viewModelScope.launch(Dispatchers.IO) {
-            val effectiveSecret = if (sharedSecretHex.isNotBlank()) {
-                sharedSecretHex
-            } else {
-                pairingToken.value?.e2eeSharedSecretHex ?: vault.getOrCreateHubSecretHex()
+            val address = host.trim()
+            if (address.isEmpty()) return@launch
+            val token = pairingToken.value
+            if (token == null || !PairedTransport.validToken(token)) {
+                postToast("Scan the QR code on your hub to pair first")
+                return@launch
             }
-            val pinHash = if (pin.length == 6) {
-                com.enterprise.syncpro.crypto.CryptoEngine.sha256String("SYNCPRO_VAULT_SALT:$pin")
-            } else {
-                vault.getPinHashOrDefault()
-            }
-            val token = PairingToken(
-                hubDeviceId = endpoint.serviceName,
-                hubDeviceName = endpoint.serviceName,
-                localIp = endpoint.hostAddress,
-                tailscaleOrWanHost = networkMonitor.tailscaleIp.value ?: endpoint.hostAddress,
-                port = endpoint.port,
-                pinHash = pinHash,
-                e2eeSharedSecretHex = effectiveSecret
-            )
-            vault.savePairingToken(token)
+            val updated = if (port == null) token.copy(tailscaleOrWanHost = address)
+                else token.copy(localIp = address, port = port)
+            vault.savePairingToken(updated)
             refreshConnectedDevices()
-            postToast("Connected to ${endpoint.serviceName}")
-        }
-    }
-
-    fun updatePairedHubHost(customHost: String) {
-        viewModelScope.launch(Dispatchers.IO) {
-            val trimmed = customHost.trim()
-            if (trimmed.isBlank()) return@launch
-            val current = vault.pairingToken.value
-            if (current != null) {
-                val updated = current.copy(
-                    localIp = if (trimmed.contains('.')) trimmed else current.localIp,
-                    tailscaleOrWanHost = trimmed
-                )
-                vault.savePairingToken(updated)
-                refreshConnectedDevices()
-                postToast("Updated Hub Route: $trimmed")
-            } else {
-                val token = PairingToken(
-                    hubDeviceId = "ManualHub",
-                    hubDeviceName = "Secondary Hub ($trimmed)",
-                    localIp = trimmed,
-                    tailscaleOrWanHost = trimmed,
-                    port = NetworkAndSafetyMonitor.DEFAULT_HUB_PORT,
-                    pinHash = vault.getPinHashOrDefault(),
-                    e2eeSharedSecretHex = vault.getOrCreateHubSecretHex()
-                )
-                vault.savePairingToken(token)
-                refreshConnectedDevices()
-                postToast("Set Hub Route: $trimmed")
-            }
         }
     }
 

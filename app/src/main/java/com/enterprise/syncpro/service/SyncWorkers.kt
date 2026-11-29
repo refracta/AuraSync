@@ -17,8 +17,8 @@ import com.enterprise.syncpro.network.RelayTransferEngine
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
-import java.net.InetSocketAddress
-import java.net.Socket
+import com.enterprise.syncpro.data.PairingToken
+import com.enterprise.syncpro.network.PairedTransport
 import java.util.Calendar
 import java.util.concurrent.TimeUnit
 
@@ -66,7 +66,7 @@ class AutomatedRelayWorker(
         var backoffDelayMs = INITIAL_BACKOFF_DELAY_MS
 
         while (attempt <= MAX_WORK_RETRIES && !hubReachable) {
-            hubReachable = probeHubReachability(token.localIp, token.tailscaleOrWanHost, token.port)
+            hubReachable = probeHubReachability(token)
             if (!hubReachable) {
                 attempt++
                 if (attempt <= MAX_WORK_RETRIES) {
@@ -116,20 +116,13 @@ class AutomatedRelayWorker(
         Result.success()
     }
 
-    private suspend fun probeHubReachability(
-        lanHost: String,
-        wanOrTailscaleHost: String,
-        port: Int
-    ): Boolean = withContext(Dispatchers.IO) {
-        val candidates = listOf(lanHost, wanOrTailscaleHost).filter {
+    private suspend fun probeHubReachability(token: PairingToken): Boolean = withContext(Dispatchers.IO) {
+        val candidates = listOf(token.localIp, token.tailscaleOrWanHost).filter {
             it.isNotBlank() && it != "0.0.0.0"
         }
         for (host in candidates) {
             val reachable = runCatching {
-                Socket().use { s ->
-                    s.connect(InetSocketAddress(host, port), 4_000)
-                    true
-                }
+                PairedTransport.connect(token, host, token.port, 4_000).use { true }
             }.getOrDefault(false)
             if (reachable) return@withContext true
         }

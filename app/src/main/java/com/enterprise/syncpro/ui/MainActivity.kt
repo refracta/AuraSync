@@ -2743,7 +2743,7 @@ private fun NetworkAndVaultScreen(
                                     placeholder = { Text("e.g. 192.168.1.50 or 100.x.x.x") },
                                     singleLine = true,
                                     trailingIcon = {
-                                        IconButton(onClick = { viewModel.updatePairedHubHost(customWanInput) }) {
+                                        IconButton(onClick = { viewModel.reconnectToHub(customWanInput) }) {
                                             Icon(
                                                 imageVector = Icons.Default.CheckCircle,
                                                 contentDescription = "Save Hub Route",
@@ -2987,11 +2987,7 @@ private fun NetworkAndVaultScreen(
                                         if (isThisHubConnected) {
                                             FilledTonalButton(
                                                 onClick = {
-                                                    viewModel.pairWithDiscoveredMdnsHub(
-                                                        endpoint = endpoint,
-                                                        sharedSecretHex = pairingToken?.e2eeSharedSecretHex ?: "",
-                                                        pin = pinInput
-                                                    )
+                                                    viewModel.reconnectToHub(endpoint.hostAddress, endpoint.port)
                                                 },
                                                 modifier = Modifier.height(36.dp),
                                                 shape = RoundedCornerShape(10.dp),
@@ -3012,11 +3008,7 @@ private fun NetworkAndVaultScreen(
                                         } else {
                                             Button(
                                                 onClick = {
-                                                    viewModel.pairWithDiscoveredMdnsHub(
-                                                        endpoint = endpoint,
-                                                        sharedSecretHex = pairingToken?.e2eeSharedSecretHex ?: "",
-                                                        pin = pinInput
-                                                    )
+                                                    viewModel.reconnectToHub(endpoint.hostAddress, endpoint.port)
                                                 },
                                                 modifier = Modifier.height(36.dp),
                                                 shape = RoundedCornerShape(10.dp),

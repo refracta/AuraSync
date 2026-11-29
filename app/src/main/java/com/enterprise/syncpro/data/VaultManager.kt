@@ -33,7 +33,8 @@ data class PairingToken(
     val port: Int,
     val pinHash: String,
     val e2eeSharedSecretHex: String,
-    val issuedAt: Long = System.currentTimeMillis()
+    val issuedAt: Long = System.currentTimeMillis(),
+    val hubCertificate: String = ""
 )
 
 @Serializable
