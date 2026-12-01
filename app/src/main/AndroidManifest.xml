@@ -95,6 +95,7 @@
                 <action android:name="com.enterprise.syncpro.ACTION_PAUSE_RESUME" />
                 <action android:name="com.enterprise.syncpro.ACTION_STOP_SYNC" />
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
             </intent-filter>
         </receiver>
 

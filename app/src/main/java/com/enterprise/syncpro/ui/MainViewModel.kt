@@ -138,12 +138,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch(Dispatchers.IO) {
             _myDeviceId.value = vault.getOrCreateDeviceId()
         }
-        if (vault.deviceRole.value == DeviceRole.SECONDARY_HUB) {
-            relayEngine.startSecondaryHubServer(NetworkAndSafetyMonitor.DEFAULT_HUB_PORT)
-            HubForegroundService.startOrUpdate(appContext)
-        } else {
-            networkMonitor.startMdnsDiscovery(vault.pairingToken.value)
-        }
         SyncWorkers.scheduleDailyAutomatedSync(appContext)
         refreshAllState()
         refreshConnectedDevices()
@@ -159,10 +153,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun restoreRelayService() {
+        viewModelScope.launch {
+            vault.loadedDeviceRole()
+            HubForegroundService.startOrUpdate(appContext)
+        }
+    }
+
     fun refreshAllState() {
         viewModelScope.launch(Dispatchers.IO) {
             _isRefreshing.value = true
             try {
+                vault.loadedDeviceRole()
                 networkMonitor.refreshNetworkInterfaces()
                 networkMonitor.evaluateHardwareSafetyGuards(
                     batteryCutoff = vault.batteryCutoffPercent.value
@@ -175,10 +177,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     val pinHash = vault.getPinHashOrDefault()
                     networkMonitor.startMdnsHubBroadcast(NetworkAndSafetyMonitor.DEFAULT_HUB_PORT, hubId)
                     relayEngine.startSecondaryHubServer(NetworkAndSafetyMonitor.DEFAULT_HUB_PORT)
-                    HubForegroundService.startOrUpdate(appContext)
                 } else {
                     networkMonitor.startMdnsDiscovery(vault.pairingToken.value)
                 }
+                HubForegroundService.startOrUpdate(appContext)
                 refreshConnectedDevices()
                 postToast("Telemetry, media index & network discovery refreshed")
             } finally {
@@ -241,12 +243,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val pinHash = vault.getPinHashOrDefault()
                 networkMonitor.startMdnsHubBroadcast(NetworkAndSafetyMonitor.DEFAULT_HUB_PORT, hubId)
                 relayEngine.startSecondaryHubServer(NetworkAndSafetyMonitor.DEFAULT_HUB_PORT)
-                HubForegroundService.startOrUpdate(appContext)
             } else {
                 relayEngine.stopSecondaryHubServer()
                 networkMonitor.stopMdnsHubBroadcast()
                 networkMonitor.startMdnsDiscovery(vault.pairingToken.value)
             }
+            HubForegroundService.startOrUpdate(appContext)
             relayEngine.logEvent("INFO", "RoleEngine", "Switched active role to ${role.name}")
         }
     }

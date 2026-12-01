@@ -18,12 +18,14 @@ import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
 import android.provider.MediaStore
+import android.util.Log
 import androidx.core.app.NotificationCompat
 import com.enterprise.syncpro.data.DeviceRole
 import com.enterprise.syncpro.data.VaultManager
 import com.enterprise.syncpro.media.MediaAndQrEngine
 import com.enterprise.syncpro.network.NetworkAndSafetyMonitor
 import com.enterprise.syncpro.network.RelayTransferEngine
+import com.enterprise.syncpro.network.TransferLiveTelemetry
 import com.enterprise.syncpro.ui.MainActivity
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -36,6 +38,9 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
+
+internal fun TransferLiveTelemetry.needsRelayService(role: DeviceRole, instantCapture: Boolean): Boolean =
+    role == DeviceRole.SECONDARY_HUB || instantCapture || isRunning || queuedFileCount > 0 || completedSessionFiles > 0
 
 class HubForegroundService : Service() {
 
@@ -147,6 +152,7 @@ class HubForegroundService : Service() {
 
     private fun observeRoleAndTelemetry() {
         serviceScope.launch {
+            vault.loadedDeviceRole()
             vault.deviceRole.collectLatest { role ->
                 if (role == DeviceRole.SECONDARY_HUB) {
                     networkMonitor.stopMdnsDiscovery()
@@ -159,12 +165,12 @@ class HubForegroundService : Service() {
         }
 
         serviceScope.launch {
+            vault.loadedDeviceRole()
             combine(relayEngine.telemetry, vault.deviceRole, vault.instantCaptureSync) { state, role, instant ->
                 Triple(state, role, instant)
             }.collectLatest { (state, role, instant) ->
                 updateHardwareLocks()
-                if (role == DeviceRole.PRIMARY_SENDER && !instant && !state.isRunning &&
-                    state.queuedFileCount == 0 && state.completedSessionFiles == 0) {
+                if (!state.needsRelayService(role, instant)) {
                     stopForeground(STOP_FOREGROUND_REMOVE)
                     stopSelf()
                 } else {
@@ -424,14 +430,9 @@ class HubForegroundService : Service() {
         fun startOrUpdate(context: Context, action: String = ACTION_START_SERVICE) {
             val vault = VaultManager.getInstance(context)
             val relay = RelayTransferEngine.getInstance(context)
-            val isHub = vault.deviceRole.value == DeviceRole.SECONDARY_HUB
-            val state = relay.telemetry.value
-            val isSyncActive = state.isRunning || state.queuedFileCount > 0
-            val isSyncPaused = state.isPaused && (state.queuedFileCount > 0 || state.isRunning)
-            val isSyncCompleted = state.completedSessionFiles > 0 && state.queuedFileCount == 0 && !state.isRunning
-
-            // On Primary Node: only start foreground service if actively syncing, paused, completed, or scanning
-            if (!isHub && !isSyncActive && !isSyncPaused && !isSyncCompleted && action == ACTION_START_SERVICE) {
+            if (action == ACTION_START_SERVICE &&
+                !relay.telemetry.value.needsRelayService(vault.deviceRole.value, vault.instantCaptureSync.value)
+            ) {
                 return
             }
 
@@ -445,7 +446,7 @@ class HubForegroundService : Service() {
                     context.startService(intent)
                 }
             } catch (e: Exception) {
-                // Catch any ForegroundServiceStartNotAllowedException on Android 12+
+                Log.w("AuraSync", "Could not start relay service for action $action", e)
             }
         }
     }
@@ -482,9 +483,20 @@ class SyncNotificationReceiver : BroadcastReceiver() {
                     }, 500)
                 }
             }
-            Intent.ACTION_BOOT_COMPLETED -> {
-                HubForegroundService.startOrUpdate(context)
-                SyncWorkers.scheduleDailyAutomatedSync(context)
+            Intent.ACTION_BOOT_COMPLETED, Intent.ACTION_MY_PACKAGE_REPLACED -> {
+                val pending = goAsync()
+                val app = context.applicationContext
+                CoroutineScope(Dispatchers.IO).launch {
+                    try {
+                        VaultManager.getInstance(app).loadedDeviceRole()
+                        HubForegroundService.startOrUpdate(app)
+                        if (intent.action == Intent.ACTION_BOOT_COMPLETED) {
+                            SyncWorkers.scheduleDailyAutomatedSync(app)
+                        }
+                    } finally {
+                        pending.finish()
+                    }
+                }
             }
         }
     }
