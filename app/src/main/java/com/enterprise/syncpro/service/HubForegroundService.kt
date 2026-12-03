@@ -32,6 +32,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.collectLatest
@@ -53,7 +54,6 @@ class HubForegroundService : Service() {
 
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
-    private var mediaObserver: ContentObserver? = null
     private var watchdogJob: Job? = null
 
     override fun onCreate() {
@@ -233,43 +233,57 @@ class HubForegroundService : Service() {
     }
 
     private fun registerMediaStoreInstantCaptureObserver() {
+        val changes = Channel<Unit>(Channel.CONFLATED)
         val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
-            override fun onChange(selfChange: Boolean, uri: Uri?) {
-                super.onChange(selfChange, uri)
-                if (!vault.instantCaptureSync.value) return
-                if (vault.deviceRole.value != DeviceRole.PRIMARY_SENDER) return
-
-                serviceScope.launch(Dispatchers.IO) {
-                    val recentTasks = MediaAndQrEngine.queryRecentCaptures(
-                        context = applicationContext,
-                        withinLastSeconds = 180
-                    )
-                    val buckets = vault.enabledBuckets.value
-                    val selected = recentTasks.filter { task -> buckets.any { it.equals(task.bucketName, ignoreCase = true) } }
-                    if (selected.isNotEmpty()) {
-                        relayEngine.enqueueTasks(selected, isUrgentInstantUpload = true)
-                        relayEngine.logEvent(
-                            "INFO",
-                            "InstantCapture",
-                            "Queued ${selected.size} recent captures from selected folders"
-                        )
-                    }
+            override fun onChange(selfChange: Boolean) {
+                if (vault.deviceRole.value == DeviceRole.PRIMARY_SENDER && vault.instantCaptureSync.value) {
+                    changes.trySend(Unit)
                 }
             }
         }
-
-        runCatching {
-            contentResolver.registerContentObserver(
-                MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
-                true,
-                observer
-            )
-            contentResolver.registerContentObserver(
-                MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
-                true,
-                observer
-            )
-            mediaObserver = observer
+        serviceScope.launch {
+            vault.loadedDeviceRole()
+            val volumes = mutableSetOf("external")
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                volumes += MediaStore.getExternalVolumeNames(applicationContext)
+            }
+            // Providers can publish a collection notification on the physical volume or its aggregate alias.
+            val uris = buildSet {
+                add(Uri.parse("content://${MediaStore.AUTHORITY}"))
+                for (volume in volumes) {
+                    add(MediaStore.Images.Media.getContentUri(volume))
+                    add(MediaStore.Video.Media.getContentUri(volume))
+                    add(MediaStore.Files.getContentUri(volume))
+                }
+            }
+            try {
+                for (uri in uris) contentResolver.registerContentObserver(uri, true, observer)
+                if (vault.deviceRole.value == DeviceRole.PRIMARY_SENDER && vault.instantCaptureSync.value) {
+                    relayEngine.logEvent("INFO", "InstantCapture", "Camera watcher started")
+                }
+                changes.trySend(Unit)
+                var lastQueued = emptyMap<String, Pair<Long, Long>>()
+                for (change in changes) {
+                    if (vault.deviceRole.value != DeviceRole.PRIMARY_SENDER || !vault.instantCaptureSync.value) continue
+                    delay(350)
+                    val recent = MediaAndQrEngine.queryRecentCaptures(applicationContext)
+                    if (vault.deviceRole.value != DeviceRole.PRIMARY_SENDER || !vault.instantCaptureSync.value) continue
+                    val buckets = vault.enabledBuckets.value
+                    val selected = recent.filter { task -> buckets.any { it.equals(task.bucketName, ignoreCase = true) } }
+                    val versions = selected.associate { it.filePath to (it.fileSize to it.lastModified) }
+                    val newCaptures = selected.filter { lastQueued[it.filePath] != versions[it.filePath] }
+                    lastQueued = versions
+                    if (newCaptures.isNotEmpty()) {
+                        relayEngine.enqueueTasks(newCaptures, isUrgentInstantUpload = true)
+                        relayEngine.logEvent("INFO", "InstantCapture", "Queued ${newCaptures.size} recent captures from selected folders")
+                    }
+                }
+            } catch (e: SecurityException) {
+                relayEngine.logEvent("ERROR", "InstantCapture", "Cannot watch MediaStore: ${e.javaClass.simpleName}")
+            } finally {
+                contentResolver.unregisterContentObserver(observer)
+                changes.close()
+            }
         }
     }
 
@@ -400,9 +414,6 @@ class HubForegroundService : Service() {
 
     override fun onDestroy() {
         watchdogJob?.cancel()
-        mediaObserver?.let {
-            runCatching { contentResolver.unregisterContentObserver(it) }
-        }
         relayEngine.stopSecondaryHubServer()
         networkMonitor.stopMdnsDiscovery()
         runCatching {

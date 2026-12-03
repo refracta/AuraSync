@@ -165,8 +165,8 @@ object MediaAndQrEngine {
             MediaStore.MediaColumns.SIZE,
             MediaStore.MediaColumns.DATE_MODIFIED
         )
-        val selection = "${MediaStore.MediaColumns.DATE_MODIFIED} >= ?"
-        val selectionArgs = arrayOf(cutoffSeconds.toString())
+        val selection = "(${MediaStore.MediaColumns.DATE_ADDED} >= ? OR ${MediaStore.MediaColumns.DATE_MODIFIED} >= ?)"
+        val selectionArgs = arrayOf(cutoffSeconds.toString(), cutoffSeconds.toString())
 
         for (uri in uris) {
             try {
